@@ -55,23 +55,43 @@ jobs:
           ls -l /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm && echo "KVM OK"
 
-      # 步骤 6: 启动模拟器,并把整条流水线交给私有仓库的入口脚本
-      # 预处理 → 阶段1 采集 → 阶段2 回传 → 阶段3 构建 → 阶段4 推送
-      - name: Start Headless Emulator
+      # 步骤 6: 起模拟器 —— 只负责到 adb 连通 + 系统启动完成
+      # 不用 reactivecircus/android-emulator-runner,因为它把模拟器关在自己的 step 里,
+      # step 一结束就 kill,后面就没法把「装 apk」「跑采集」拆成独立步骤
+      - name: Start Emulator (wait adb)
+        if: steps.apk.outputs.changed == 'true'
+        run: bash ./logic/src/github-action/test-android/emulator.sh start
+
+      # 步骤 7: 设备准备 —— 装 apk、授权、装 frida-server
+      - name: Prepare Device (install apk + frida)
+        if: steps.apk.outputs.changed == 'true'
+        run: bash ./logic/src/github-action/test-android/run.sh prepare
+
+      # 步骤 8: 采集 —— frida 连上后立刻自动跑采集脚本
+      - name: Collect (frida run js)
+        if: steps.apk.outputs.changed == 'true'
+        run: bash ./logic/src/github-action/test-android/run.sh collect
+
+      # 步骤 9: 把快照拉回宿主机
+      - name: Pull Snapshot
+        if: steps.apk.outputs.changed == 'true'
+        run: bash ./logic/src/github-action/test-android/run.sh pull
+
+      # 步骤 10: 构建二进制产物
+      - name: Build Binary
+        if: steps.apk.outputs.changed == 'true'
+        env:
+          MY_GITEE_PIPELINE_DOWNLOADER_URL: ${{ secrets.MY_GITEE_PIPELINE_DOWNLOADER_URL }}
+        run: bash ./logic/src/github-action/test-android/run.sh build
+
+      # 步骤 11: 推到下载仓库(当前推 -test 分支)
+      - name: Push Data
         if: steps.apk.outputs.changed == 'true'
         env:
           MY_GITHUB_MINI_DATA_DOWNLOADER_URL: ${{ secrets.MY_GITHUB_MINI_DATA_DOWNLOADER_URL }}
-          MY_GITEE_PIPELINE_DOWNLOADER_URL: ${{ secrets.MY_GITEE_PIPELINE_DOWNLOADER_URL }}
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          # default = AOSP 镜像,不含 Google 服务,比 google_apis 轻
-          # 想更轻可改成 target: aosp_atd(仅 API 30-33 有该镜像)
-          target: default
-          arch: x86_64
-          disable-animations: true
-          emulator-options: >-
-            -no-window -no-audio -no-boot-anim -no-snapshot
-            -gpu swiftshader_indirect
-          # 公开仓库里只留这一行调用,真正的命令都在私有仓库里
-          script: bash "${GITHUB_WORKSPACE}/logic/src/github-action/test-android/run.sh"
+        run: bash ./logic/src/github-action/test-android/run.sh push
+
+      # 收尾:失败也要把模拟器关掉,不留后台进程
+      - name: Stop Emulator
+        if: always()
+        run: bash ./logic/src/github-action/test-android/emulator.sh stop
