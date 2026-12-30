@@ -1,8 +1,45 @@
 name: Test-Android
 
 on:
-  # 仅允许手动触发
+  # 允许手动触发
   workflow_dispatch:
+
+  # 定时检查版本并采集（cron 为 UTC，北京时间 = UTC+8）
+  # 频次按「用户何时查出行」+「上游何时发布更新」定，而不是按机器压力定：
+  #   - 用户上班 6 点就要坐车，早班出行查询发生在前一晚；清晨 6 点后采集没意义。
+  #   - 上游更新集中在白天工作时间。
+  # 故设三档（北京时间）：
+  #   - 15 点档：接住当天白天更新，赶在傍晚/晚上查询前就绪
+  #   - 21 点档：接住傍晚/夜间更新，供晚上查次日出行
+  #   - 01 点档：深夜兜底，赶在 6 点坐车前就绪（cron 里是前一天 17 点 UTC）
+  # 波动全部写在 schedule 里：按星期给每档不同的不规则分钟，
+  # 不做固定时刻的机械轮询，也不用 job 内 sleep 浪费 runner 时间。
+  # 每次触发仅 1 次 HEAD 请求（指纹变了才 GET），三档间隔 6h/4h/14h 不均匀。
+  schedule:
+    # 15 点档（北京时间）→ 07:xx UTC
+    - cron: '17 7 * * 1'
+    - cron: '52 7 * * 2'
+    - cron: '29 7 * * 3'
+    - cron: '44 7 * * 4'
+    - cron: '8 7 * * 5'
+    - cron: '35 7 * * 6'
+    - cron: '56 7 * * 0'
+    # 21 点档（北京时间）→ 13:xx UTC
+    - cron: '43 13 * * 1'
+    - cron: '11 13 * * 2'
+    - cron: '57 13 * * 3'
+    - cron: '26 13 * * 4'
+    - cron: '38 13 * * 5'
+    - cron: '4 13 * * 6'
+    - cron: '22 13 * * 0'
+    # 01 点档（北京时间次日凌晨）→ 前一天 17:xx UTC
+    - cron: '9 17 * * 1'
+    - cron: '36 17 * * 2'
+    - cron: '23 17 * * 3'
+    - cron: '51 17 * * 4'
+    - cron: '14 17 * * 5'
+    - cron: '47 17 * * 6'
+    - cron: '31 17 * * 0'
 
 jobs:
   Test-Android:
@@ -62,13 +99,13 @@ jobs:
         if: steps.apk.outputs.changed == 'true'
         run: bash ./logic/src/github-action/test-android/emulator.sh start
 
-      # 步骤 7: 设备准备 —— 装 apk、授权、装 frida-server
-      - name: Prepare Device (install apk + frida)
+      # 步骤 7: 设备准备 —— 装 apk、授权、部署采集环境
+      - name: Prepare Device (install apk)
         if: steps.apk.outputs.changed == 'true'
         run: bash ./logic/src/github-action/test-android/run.sh prepare
 
-      # 步骤 8: 采集 —— frida 连上后立刻自动跑采集脚本
-      - name: Collect (frida run js)
+      # 步骤 8: 采集 —— 设备就绪后立刻自动跑采集脚本
+      - name: Collect
         if: steps.apk.outputs.changed == 'true'
         run: bash ./logic/src/github-action/test-android/run.sh collect
 
@@ -84,7 +121,7 @@ jobs:
           MY_GITEE_PIPELINE_DOWNLOADER_URL: ${{ secrets.MY_GITEE_PIPELINE_DOWNLOADER_URL }}
         run: bash ./logic/src/github-action/test-android/run.sh build
 
-      # 步骤 11: 推到下载仓库(当前推 -test 分支)
+      # 步骤 11: 推到下载仓库(推哪个分支由 logic 的 push-bin.ts TARGET_BRANCH 决定)
       - name: Push Data
         if: steps.apk.outputs.changed == 'true'
         env:
